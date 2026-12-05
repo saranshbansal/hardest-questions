@@ -227,16 +227,172 @@ Strong choices are a permission leak, a silent quality drop after a model or dat
 
 ## 3. Evaluation, Monitoring and Continuous Improvement
 
-37. How do you build an evaluation suite for a non-deterministic system before you have users?
-38. LLM-as-judge: strengths, biases, and how you calibrate it against human labels.
-39. How do you build golden datasets from real customer data under privacy constraints?
-40. Offline eval vs online metrics: which signals do you trust, and how do you detect drift?
-41. What do you monitor in production for an AI feature (quality, latency, cost, safety, usage)?
-42. How do you run safe A/B tests or staged rollouts for AI behavior changes?
-43. How do you capture user feedback and turn it into evals and fixes?
-44. How do you root-cause a sudden quality regression after a model, prompt or index change?
-45. What does your release process look like for prompts, tools and retrieval configs?
-46. How do you define "good enough to ship" when accuracy will never be 100%?
+**37. How do you build an evaluation suite for a non-deterministic system before you have users?**
+
+I start from the job the system must do, not from a generic benchmark.
+
+- **Define tasks and failure modes:** list the top workflows (e.g., answer a question, route a ticket, extract fields) and the bad outcomes that matter (wrong action, leaked data, fabricated citation, missed escalation).
+- **Create a seed dataset:** 50–150 cases built from realistic artifacts—sanitized tickets/docs, SME-written questions, known edge cases, and adversarial inputs (prompt injection, missing context, conflicting sources). I label the expected behavior, not just “a good answer”: correct source, correct abstention, valid schema, safe tool choice.
+- **Mix case types:** happy path, ambiguous, unanswerable, permission-sensitive, messy formatting, long/noisy context, and “should refuse/escalate.”
+- **Choose scoring per task:** retrieval hit@k/MRR, field-level precision/recall for extraction, routing accuracy, citation support, refusal correctness, latency/cost. For generative outputs, use a rubric with human review and calibrated LLM-as-judge only as a supplement.
+- **Set release gates:** minimum thresholds agreed with stakeholders (e.g., “no critical permission failures,” “>=X% supported answers,” “unanswerables refused Y% of the time”).
+- **Run repeatedly:** execute each case multiple times to measure variance; assert on properties (contains required facts/citations, valid JSON, no forbidden action) rather than exact text.
+- **Version everything:** dataset, prompts, model/config, tools, and index snapshot so regressions are attributable.
+
+The common mistake is testing only easy answerable questions. A useful pre-launch suite spends real budget on unanswerable, risky, and adversarial cases.
+
+**38. LLM-as-judge: strengths, biases, and how do you calibrate it against human labels.**
+
+**Strengths**
+- Scales evaluation of open-ended outputs where exact-match metrics fail.
+- Can apply a consistent rubric (faithfulness, completeness, tone, citation support) across many cases.
+- Useful for fast regression checks in CI and for triaging which outputs need human review.
+
+**Biases/limits**
+- **Self-preference/model-family bias:** may favor outputs from the same or similar model.
+- **Verbosity/format bias:** longer, confident, well-formatted answers can score higher even when wrong.
+- **Position bias:** in pairwise comparisons, order can affect the winner.
+- **Sycophancy/authority bias:** may accept plausible-sounding but unsupported claims.
+- **Rubric leakage:** vague criteria produce inconsistent judgments.
+
+**How I calibrate**
+1. **Write a tight rubric** with explicit pass/fail criteria and examples (what counts as “supported,” “partial,” “hallucinated,” “correct refusal”).
+2. **Build a human-labeled calibration set** (50–100+ representative cases) with domain-expert labels and a few double-labeled items to measure human agreement.
+3. **Use a strong judge model different from the generator** when possible; keep judge prompt/version fixed.
+4. **Prefer structured outputs** (score + rationale + evidence quotes/IDs) and constrain the scale (e.g., 0/1/2) over vague 1–10 ratings.
+5. **Mitigate bias:** randomize A/B order for pairwise judging, normalize length where possible, require citation checks separately with deterministic code.
+6. **Measure judge quality:** agreement with humans (Cohen’s kappa / accuracy per label), false positive/negative rates on critical errors (especially hallucinations/unsafe actions).
+7. **Set acceptance thresholds:** only use LLM-as-judge automatically for dimensions where it meets the bar; route low-confidence or high-risk cases to humans.
+8. **Recalibrate on change:** re-run calibration after model/prompt/rubric/domain changes.
+
+I treat LLM-as-judge as a noisy measurement instrument, not ground truth—especially for safety, compliance, and customer-facing correctness.
+
+**39. How do you build golden datasets from real customer data under privacy constraints?**
+
+- **Start with governance:** confirm lawful basis/purpose, data owner approval, residency requirements, and what data classes are allowed. Use least-privileged access and audited environments.
+- **Minimize and sample:** pull only the fields needed for the task; sample across teams, issue types, languages, time periods, and difficulty levels (including failures).
+- **De-identify before labeling:** redact or tokenize PII/secrets (names, emails, IDs, account numbers, health/financial details) using deterministic masking where linkage is needed. Remove attachments/content not required.
+- **Protect sensitive text in prompts/logs:** store references to source records where possible; keep raw sensitive text in a restricted store, not in general analytics.
+- **Use secure labeling workflows:** role-based access, no local downloads by default, labeling in approved tooling, and clear handling instructions for annotators.
+- **Synthesize where needed:** create synthetic or heavily anonymized variants for rare edge cases (e.g., injection attempts, PHI-like patterns) so the set covers risk without exposing real records.
+- **Capture ground truth carefully:** have SMEs label answers with evidence links/record IDs; record ambiguity and “not answerable.” Track inter-annotator agreement.
+- **Manage lifecycle:** version the dataset, document provenance, set retention/deletion rules, and support removal requests by using traceable record IDs/pseudonyms.
+- **Separate data tiers:** raw restricted data, de-identified golden set for routine eval, and synthetic smoke tests for CI.
+
+The key principle is that evaluation data gets the same (or stricter) controls as production data.
+
+**40. Offline eval vs online metrics: which signals do you trust, and how do you detect drift?**
+
+**Offline eval (pre-deploy / regression)**
+- *Trust for:* controlled comparisons, known-edge-case coverage, safety checks, reproducible regressions, and go/no-go gates.
+- *Limits:* can miss real user behavior, messy inputs, and shifting traffic mix.
+
+**Online metrics (production)**
+- *Trust for:* real outcomes and system health—task success, adoption, latency, cost, errors, escalation/deflection rates, user feedback, and safety incidents.
+- *Limits:* noisy, confounded by seasonality/product changes, and slower to get labeled “truth.”
+
+**How I use them together**
+- Offline eval is a **release gate**; online metrics are the **source of truth for impact and regressions**.
+- I define a metric hierarchy: north-star business outcome (e.g., time-to-resolution), quality proxies (thumbs up/down, reopen rate, correction rate), and guardrail metrics (harmful actions, PII exposure, refusal failures).
+
+**Detecting drift**
+- **Input drift:** monitor distribution of query types, languages, document lengths, sources, tenant mix, embedding norms, and “no relevant docs” rates.
+- **Retrieval drift:** track top-k hit rate on canary questions, citation coverage, stale-doc rate, index freshness lag.
+- **Output/quality drift:** track abstention rate, answer length/format changes, judge scores on sampled traffic, human review defect rate, tool-call error patterns.
+- **System drift:** model/version changes, prompt/config changes, connector/schema changes, latency/cost spikes.
+- **Method:** set baselines and alert thresholds (e.g., control limits or week-over-week deltas), use canary dashboards by tenant/workflow, and maintain a rolling “live eval” set sampled from production (de-identified) with periodic human labeling.
+
+When a metric moves, I segment first (by tenant, source, model version, prompt version, locale) before concluding the model “got worse.”
+
+**41. What do you monitor in production for an AI feature (quality, latency, cost, safety, usage)?**
+
+I monitor at request, workflow, and tenant levels, with trace IDs for end-to-end debugging.
+
+- **Quality:** task success rate, grounded/citation-supported answer rate (sampled), correct abstention rate, retrieval hit rate, tool-call success/validation failure rate, human override/correction rate, reopen/escalation rate, thumbs up/down and “reported bad answer” reasons.
+- **Latency:** end-to-end p50/p95/p99, time to first token, retrieval time, model time, tool time, queue time; timeout and truncation rates.
+- **Cost:** tokens in/out, cost per request and per successful task, spend by tenant/workflow/model/prompt version, cache hit rate, expensive-request (top 1%) traces.
+- **Safety/security:** prompt-injection detections, policy/guardrail blocks, PII redaction events, unauthorized access attempts, data exfiltration signals (unexpected URLs/tool calls), harmful-action attempts, audit-log completeness.
+- **Usage/adoption:** active users/tenants, queries per workflow, feature adoption/retention, fallback-to-search rate, drop-off points, approval accept/edit/reject rates for human-in-loop actions.
+- **Reliability:** provider 4xx/5xx/429 rates, circuit-breaker opens, dependency health (index, connectors, source APIs), stale index lag.
+
+Every alert has an owner, runbook, and severity. I also keep a small always-on canary eval (golden questions run regularly) to catch silent quality regressions even when traffic is low.
+
+**42. How do you run safe A/B tests or staged rollouts for AI behavior changes?**
+
+I treat behavior changes (model, prompt, retrieval, tool policy) as high-risk releases.
+
+- **Pre-rollout:** pass offline regression suite, safety/red-team cases, and cost/latency budgets. Define primary metric, guardrails, and stop conditions in advance.
+- **Staged rollout:** internal dogfood -> 1–5% traffic -> 10–25% -> 50% -> 100%, with time at each stage to observe.
+- **Randomization & scope:** randomize by user/session/tenant as appropriate (tenant-level often better for B2B to avoid inconsistent experience). Exclude sensitive tenants or workflows until proven.
+- **Guardrails:** auto-halt/rollback on spikes in harmful actions, permission errors, hallucination/unsupported-answer rate, tool failures, latency/cost, or complaint rate.
+- **Evaluation design:** compare like-for-like segments; track both outcome metrics and quality review samples. For agent actions, start in “shadow” or “suggestion-only” mode before enabling automation.
+- **Human review:** sample outputs from both variants, especially low-confidence and high-impact cases.
+- **Operational controls:** feature flags, version pinning, one-change-at-a-time where feasible, and instant rollback to prior model/prompt/index config.
+- **Decision:** ship only if primary metric improves (or is neutral) and guardrails hold; document results in a decision record.
+
+For risky workflows, I prefer staged exposure + shadow evaluation over a pure A/B test that can expose customers to harm.
+
+**43. How do you capture user feedback and turn it into evals and fixes?**
+
+- **Capture in-context:** lightweight thumbs up/down, “wrong/unsafe/outdated/missing permission” reasons, optional free text, and “what was the right answer/source?” when possible. For agent actions, capture approve/edit/reject and the edit diff.
+- **Capture implicit signals:** regenerations, quick abandonment, copy/use of answer, escalation to human, ticket reopened, manual correction, search fallback after answer.
+- **Make feedback actionable:** log it with trace ID, prompt/model/retrieval/tool versions, retrieved sources, and tenant/workflow metadata (with privacy controls).
+- **Triage loop:** daily/weekly review of negative feedback and high-impact failures; categorize root cause (retrieval miss, stale content, bad chunking, prompt issue, tool error, permissions, model limitation, product UX).
+- **Close the loop:** convert representative failures into regression tests/golden cases; fix the underlying issue; re-run offline eval; then canary.
+- **Track outcomes:** measure fix rate, recurrence of same failure class, and movement in user-facing metrics.
+- **Respond to users:** where feasible, show “thanks, this improves results” and provide a clear correction/report path. For enterprise customers, share trend reports and actions taken.
+
+The rule: every repeated complaint should become either a test, a guardrail, a data fix, or a conscious product decision.
+
+**44. How do you root-cause a sudden quality regression after a model, prompt or index change?**
+
+I treat it like an incident and isolate the changed variable first.
+
+1. **Confirm and scope:** what metric dropped, when it started, which tenants/workflows/languages are affected, and how severe (quality vs safety).
+2. **Contain:** roll back or feature-flag the suspect change if impact is high; switch to fallback (search/default queue/manual mode) if needed.
+3. **Correlate with versions:** compare before/after by model version, prompt version, retrieval config, index build, connector sync, tool schema, and deployment time.
+4. **Inspect traces:** sample bad requests end-to-end—user input, retrieved chunks/scores, permissions filter outcome, prompt sent, tool calls, model output, validator decision.
+5. **Classify failure mode:**
+   - *Model change:* same context but worse reasoning/format/safety.
+   - *Prompt change:* instruction conflict, missing constraint, output schema drift.
+   - *Index change:* stale/missing docs, bad chunking, embedding model mismatch, filter bug, permission metadata wrong.
+   - *Tool/API change:* schema/validation errors causing retries or bad actions.
+6. **Reproduce deterministically where possible:** replay the exact failing requests against old/new versions and fixed index snapshots.
+7. **Fix and verify:** patch the root cause, add a regression case to the golden/live eval set, re-run offline suite, then canary rollout.
+8. **Post-mortem:** record blast radius, detection gap, and preventative control (tests, alerts, rollout gate, version pinning).
+
+The fastest path is usually “diff the versions, replay the traces.” If you can’t replay, your observability is incomplete.
+
+**45. What does your release process look like for prompts, tools and retrieval configs?**
+
+I manage prompts, tool definitions, and retrieval configs as versioned, testable production artifacts.
+
+- **Source control:** all configs in Git (or an auditable config store) with owners, changelog, and review.
+- **Change unit:** small, single-purpose changes; no bundled “prompt + model + index” changes unless necessary.
+- **PR checks:** schema/lint validation, unit tests for tool argument validation and permission checks, prompt snapshot tests, and offline eval suite on representative cases.
+- **Required artifacts:** risk note (who/what is affected), rollout plan, rollback plan, and metrics to watch.
+- **Pre-prod:** run in staging with production-like data shape (sanitized) and canary tenants/internal users.
+- **Release:** feature flag or gradual rollout; pin versions (prompt vX, tool schema vY, model vZ, index build ID).
+- **Observability:** log version IDs on every request; dashboards compare old vs new.
+- **Rollback:** one-click revert to last known good versions; keep backward-compatible tool interfaces when possible.
+- **Post-release:** review sampled outputs and key metrics; promote only after guardrails hold.
+- **Governance:** periodic cleanup of stale prompts/configs and expiry/review dates for temporary exceptions.
+
+For tools specifically, I use contract tests and backward-compatible versioning (additive changes first, deprecate old fields with notice) because tool-schema breaks can cause agent failures or unsafe behavior.
+
+**46. How do you define "good enough to ship" when accuracy will never be 100%?**
+
+I define “good enough” as: **the system delivers measurable value while keeping errors within an agreed, controlled risk envelope for the specific use case**.
+
+- **Set the use-case risk tier:** advisory (summarize/draft/search assist) vs consequential (updates records, sends messages, closes tickets). The bar is higher as blast radius grows.
+- **Agree success criteria up front:** business metric (time saved, deflection, resolution time), quality thresholds (task success, groundedness, citation support, extraction precision/recall), and safety thresholds (zero critical permission leaks, bounded harmful-action rate).
+- **Require calibrated uncertainty handling:** the system must abstain, ask for clarification, or escalate when confidence/evidence is insufficient. Correct refusal is a success metric.
+- **Prove controllability:** human-in-loop for risky actions, audit logs, feature flags, rollback, fallbacks, and tested guardrails.
+- **Validate on representative evals:** offline golden/adversarial sets plus shadow/canary results on real traffic segments.
+- **Check operational readiness:** latency/cost within budget, monitoring/alerts/runbooks in place, on-call ownership defined.
+- **Make a documented decision:** ship with known limitations, excluded scenarios, and a review date.
+
+For example, I’d ship an AI ticket-routing assistant that suggests routes with high measured accuracy and easy human override before I’d ship autonomous closure. “Good enough” is not a single accuracy number; it’s fitness-for-purpose with known, monitored failure modes.
 
 ## 4. Integrations, APIs and Enterprise Architecture
 
