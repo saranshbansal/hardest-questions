@@ -1,6 +1,29 @@
 <div align="center">
 
-<img src="banner.jpeg" alt="A glowing idea among hanging light bulbs" width="720">
+<pre>
+\                           /    
+ \                         /     
+  \                       /      
+   ]                     [    ,'|
+   ]                     [   /  |
+   ]___               ___[ ,'   |
+   ]  ]\             /[  [ |:   |
+   ]  ] \           / [  [ |:   |
+   ]  ]  ]         [  [  [ |:   |
+   ]  ]  ]__     __[  [  [ |:   |
+   ]  ]  ] ]\ _ /[ [  [  [ |:   |
+   ]  ]  ] ] (#) [ [  [  [ :===='
+   ]  ]  ]_].nHn.[_[  [  [       
+   ]  ]  ]  HHHHH. [  [  [       
+   ]  ] /   `HH("N  \ [  [       
+   ]__]/     HHH  "  \[__[       
+   ]         NNN         [       
+   ]         N/"         [       
+   ]         N H         [       
+  /          N            \      
+ /           q,            \     
+/                           \    
+</pre>
 
 # Hardest Questions
 
@@ -24,17 +47,19 @@
 
 ## Table of Contents
 
-- [Why This Bank](#why-this-bank)
-- [At a Glance](#at-a-glance)
-- [How to Use This Bank](#how-to-use-this-bank)
-- [Repository Map](#repository-map)
-- [Engineering Track](#engineering-track)
-- [In-depth System Design Solutions](#in-depth-system-design-solutions)
-- [Technical Program / Project Management Track](#technical-program--project-management-track)
-- [Atlassian Principal FDE Bank](#atlassian-principal-fde-bank)
-- [Anatomy of a Question Card](#anatomy-of-a-question-card)
-- [Contributing](#contributing)
-- [License](#license)
+- [Hardest Questions](#hardest-questions)
+  - [Table of Contents](#table-of-contents)
+  - [Why This Bank](#why-this-bank)
+  - [At a Glance](#at-a-glance)
+  - [How to Use This Bank](#how-to-use-this-bank)
+  - [Repository Map](#repository-map)
+  - [Engineering Track](#engineering-track)
+  - [In-depth System Design Solutions](#in-depth-system-design-solutions)
+  - [Technical Program / Project Management Track](#technical-program--project-management-track)
+  - [Atlassian Principal FDE Bank](#atlassian-principal-fde-bank)
+  - [Anatomy of a Question Card](#anatomy-of-a-question-card)
+  - [Contributing](#contributing)
+  - [License](#license)
 
 ## Why This Bank
 
