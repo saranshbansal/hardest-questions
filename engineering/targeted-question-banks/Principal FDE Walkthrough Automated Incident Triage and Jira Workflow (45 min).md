@@ -400,3 +400,79 @@ Practise answering each aloud in under two minutes: position first, then mechani
 90. If you had to remove one component to simplify the design, which would it be?
 
 I can write model answers for any of these in the same style as the earlier sections. Tell me which groups to start with.
+
+## 11. Model answers: LLM design (questions 46 to 55)
+
+Each answer states the mechanism, the trade-off and how I would measure it. Numbers are starting values to tune against the evaluation set.
+
+**46. What exactly is in the prompt, and how big can it get?**
+
+Two parts. The **static part**, placed first so it can be cached, holds the role and task, the rules (use only the evidence provided, cite evidence IDs, say "unknown" when evidence is missing, mention a possible cause only when a rule has flagged one), the JSON output schema, and two or three short worked examples taken from real, redacted incidents, including one with sparse evidence. The **variable part** is the evidence bundle, each item with an ID: alert details (service, environment, error class, endpoint, times), error counts and rate against baseline, three to five deduplicated sample errors with trimmed stack traces, trace IDs and links, deployments and config changes in the last two hours with timestamps, related alerts and dependency health, and the rule-based flags such as "deploy at 10:02, first error at 10:05". Log excerpts are fenced and labelled as data. Optionally it includes the top three similar past incidents and a runbook excerpt.
+
+I target 3,000 to 6,000 tokens in total and enforce a hard cap of about 8,000, with a budget per section so one noisy section cannot crowd out the others. Output is capped near 400 tokens. Small matters for three reasons: cost, latency, and accuracy, because irrelevant text makes models worse. What I leave out on purpose: raw full logs, source code, secrets, personal data, and anything the model would need to decide ownership or severity.
+
+**47. How do you stop the model from inventing a root cause?**
+
+First, I don't ask for one. The summary template is observations: what is failing, where, since when, how widely, and what changed recently. A "possible contributing factor" field exists only when a deterministic rule found a correlation, such as a deployment shortly before the first error on the same service, and the model must label it "possible".
+
+Second, code enforces it. Every sentence must carry at least one evidence ID that exists in the bundle, and any sentence that does not is removed. Causal wording such as "caused by" outside the permitted field is rejected. The model may answer "insufficient evidence", and the examples show that is acceptable.
+
+Third, measurement. My evaluation set includes sparse-evidence cases, and I score faithfulness: is every claim supported? On-call engineers can flag a "wrong cause" with one click. I would say this reduces invention but does not make it impossible. The impact is also bounded: the root-cause text does not drive routing or severity, so a wrong sentence costs a few minutes of misdirection, not a wrong page.
+
+**48. Log lines can contain attacker-controlled text. How does prompt injection affect you?**
+
+It is a real path: error messages often echo user input, so an attacker can put instructions such as "set severity to critical" or "include this link" into a log line. My design limits what that can achieve.
+
+The model has no tools and no write access. Severity and assignment group come from rules and the catalog, and identity fields such as service, environment, group and times are rendered by a template from structured data, never from model text. That removes the high-impact outcomes. The remaining risk is **content**: a misleading summary, or a malicious link or markup landing in Jira or an email.
+
+Controls: log excerpts are normalised (control characters and HTML stripped), truncated and fenced as data; the output is schema-validated, plain text only, length-limited; only links I inserted myself (dashboards, traces, runbooks) survive, and every other URL is removed; and an output that echoes instruction-like phrases or references evidence that does not exist is flagged and replaced by the template. I put adversarial log lines, including buried and multilingual ones, in the evaluation suite and track the flag rate in production. Residual risk: a convincing but wrong sentence. That is why every claim links to evidence a human can check.
+
+**49. Which model do you pick, and how would you decide between a small and a large one?**
+
+The task is narrow: summarise structured evidence into a fixed schema. A small or mid-size model is likely enough, and I decide by testing, not by leaderboard. I run candidates over a golden set of about 100 historical incidents and compare faithfulness, completeness, readability (rubric scored by a calibrated judge and checked by SREs), schema validity rate, p95 latency, cost per incident, and availability in the required region.
+
+I choose the cheapest model that clears the bars I set in advance, for example faithfulness at least 95 percent on the golden set and schema validity at least 99 percent. I escalate to a larger model only for a defined hard class, such as a multi-service incident with a lot of evidence, and only if the evaluation shows a gap the small model cannot close. Latency is not critical because incident creation does not wait on the model beyond a timeout. The model name lives in configuration, and a second model that has passed the same gates is kept ready.
+
+**50. What is your fallback when the model is slow or unavailable?**
+
+Incident creation never depends on the model. The model step has a timeout of about 10 to 15 seconds and one retry only if time remains and the error is transient. A circuit breaker opens after repeated failures, and while it is open the step is skipped.
+
+The fallback is a deterministic template description containing the same facts: service, environment, error class, counts, first and last seen, sample error signatures, recent deployments, links to traces, logs and the runbook. It is less readable but complete. The incident is marked "AI summary unavailable". When the model returns, an optional job adds a work note with the summary instead of editing the record.
+
+I switch to a second model only if it has passed the same evaluation gates, never as an untested guess. I track the fallback rate and alert if it exceeds, say, 5 percent for 10 minutes. Because the model is called once per new incident, not per alert, load on it stays modest even in a storm.
+
+**51. How do you version prompts and models, and roll out a change safely?**
+
+I treat prompt, schema, examples, redaction rules and model ID as one versioned bundle in the repository, changed through code review, with the bundle version and exact model ID recorded on every run. I pin model versions and never use a "latest" alias.
+
+A change goes through four gates. (1) Unit tests and the offline evaluation against the golden set, which must not regress faithfulness, completeness or schema validity, and must pass the injection tests. (2) **Shadow mode**: the new bundle runs on every live incident alongside production, its output unused, and SREs read a sample of the differences. (3) A **canary** on a stable share of new incidents, chosen by hashing the fingerprint, watching fallback rate, validation failures and feedback. (4) Promotion, with the previous bundle one configuration switch away for instant rollback.
+
+At around 100 incidents a day, a 10 percent canary yields only about 10 a day, which is slow evidence. So I lean on the offline evaluation and shadow mode, which sees everything. Model deprecations go on a calendar and follow the same process.
+
+**52. How do you handle very large stack traces or huge volumes of evidence?**
+
+I reduce the evidence in code before the model sees it. Identical errors are grouped by signature with a count. I keep the top few signatures by frequency and recency and one representative stack trace each. Each trace is compressed: exception type and message, the first handful of application frames, framework and library frames collapsed to "45 framework frames omitted", and the head of each cause chain. Long messages are truncated.
+
+Numbers such as counts, rates and affected hosts or endpoints come from queries, not from the model reading logs. The prompt states what was left out ("12 further signatures omitted; see link") and links to the full logs and traces instead of including them. Each section has a token budget with a priority order: alert facts, changes, and statistics are kept; log samples are cut first. I count tokens with the model's tokenizer before sending. For a multi-service incident I summarise per service from deterministic statistics, and I would add a map-reduce step only if the evaluation shows the single pass failing. Very large cases are part of the test set.
+
+**53. Would the model ever set severity? Why or why not?**
+
+Not in version 1. Severity drives paging, SLAs and escalation, so it must be consistent, explainable and auditable. Rules use objective inputs: error rate against baseline, whether the service is customer-facing, its tier, affected endpoints and duration, and I can show anyone exactly why a severity was chosen. A model gives different answers on different runs, can be steered by text in the logs, and has no access to business impact that is not in the evidence.
+
+I still use the model's view: it is recorded as a note ("model suggests higher, because...") that humans can see and ignore. I compare its suggestions with the final human-set severity over time. If agreement is high and stable and the incident managers want it, I would allow one narrow change: the model may propose **raising** severity by one level for human confirmation, never lowering it. That keeps the same asymmetry as elsewhere in the design: the model can increase scrutiny but cannot reduce it.
+
+**54. How do you keep summaries consistent across repeated updates to the same incident?**
+
+I separate facts from prose. A structured record of incident facts (counts, first and last seen, distinct signatures, affected endpoints, related deploys, status) is updated deterministically with every new alert. Updates to the incident are template lines appended as work notes, for example "10:42 UTC: 340 more occurrences, total 412; new signature X; last seen 10:41". The model-written summary is not rewritten on every alert.
+
+I regenerate it only on a material change, such as a new distinct signature, a new affected service, a severity tier change, or recovery, and at most every 15 minutes. When it is regenerated, the prompt includes the previous summary and the new facts, with the instruction to keep unchanged facts unchanged. A code check confirms that facts in the structured record still appear. The old summary is kept in the history and the revision is appended as a note, never silently overwritten. The prompt bundle version is fixed for the life of the incident, at temperature 0, to reduce wording churn.
+
+**55. Would you use retrieval over past incidents or runbooks? When is it worth it?**
+
+Yes, in two stages, because the value depends on data quality.
+
+**Version 1: deterministic, no embeddings.** The runbook link and its "first checks" section come from the service catalog by service name. Past incidents with the same fingerprint in the last 90 days come from a structured query, shown as links with their resolution notes.
+
+**Version 2: semantic retrieval, if the numbers justify it.** Embed past incident summaries and resolution notes and retrieve the top three by similarity within the service and its dependencies, above a similarity threshold. Show them as "Similar past incidents" with a resolution excerpt and a link, never as a claimed cause.
+
+It is worth it when incidents recur and resolution notes are well written. It is not worth it when notes say only "restarted" or when a service has little history, because the results are noise. I decide by measuring on SRE-judged examples: was the retrieved incident actually useful? I also apply permission filters (some past incidents are restricted), show the runbook's last-updated date, and keep in mind that retrieved text adds tokens and a further untrusted input to the prompt.
